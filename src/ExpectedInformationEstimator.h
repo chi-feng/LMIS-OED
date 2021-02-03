@@ -42,7 +42,7 @@ class ExpectedInformationEstimator
     /// \brief Number of Monte Carlo samples for estimating the \f$N\f$ marginal likelihoods \f$p(y^{(i)}|d)\f$
     int M1;
 
-    /// \brief Number of Monte Carlo samples for estimating the \f$N\f$ conditional likelihoods
+    /// \brief Number of Monte Carlo samples for estimating the \f$N\f$ [co]nditional likelihoods
     // \f$p(y^{(i)}|\theta^{(i)},d)\f$
     int M2;
 
@@ -85,6 +85,9 @@ class ExpectedInformationEstimator
     /// \brief Flag to use exact posterior if provided (default = false)
     bool useExactPosterior;
 
+    /// \brief Flag to use Laplace approximation (default = false)
+    bool useLaplace;
+
     /// \brief Flag to use bias correction
     bool useBiasCorrection;
 
@@ -92,6 +95,10 @@ class ExpectedInformationEstimator
     bool showProgressBar;
 
     bool verbose;
+
+    int laplaceMaxEval;
+    double laplaceXTolRel;
+    double finiteDifferenceStencilSize;
 
   private:
 
@@ -194,6 +201,10 @@ class ExpectedInformationEstimator
     /// \brief Effective sample size when estimating posterior moments for each iteration
     VectorXd ESS;
 
+    vector<double> laplaceEvals;
+    vector<double> laplacePostMeanErr;
+    vector<double> laplacePostCovErr;
+
   public:
 
     ExpectedInformationEstimator(const shared_ptr<Experiment> experiment);
@@ -222,17 +233,25 @@ inline std::ostream& operator<<(std::ostream& os, std::shared_ptr<ExpectedInform
   os << "-biasingDistributionType " << estimator->biasingDistributionType << std::endl;
   os << "-dof " << estimator->dof << std::endl;
   os << "-nugget " << estimator->nugget << std::endl;
-  os << "-useExactPosterior " << estimator->useExactPosterior << std::endl;
-  os << "-useIS " << estimator->useIS << std::endl;
-  os << "-useMIS " << estimator->useMIS << std::endl;
   os << "-maxComponents " << estimator->maxComponents << std::endl;
   os << "-minComponents " << estimator->minComponents << std::endl;
+  os << "-useIS " << estimator->useIS << std::endl;
+  os << "-useMIS " << estimator->useMIS << std::endl;
+  os << "-useMarginal " << estimator->useMarginal << std::endl;
   os << "-useSortHeuristic " << estimator->useSortHeuristic << std::endl;
   os << "-useReverseLikelihood " << estimator->useReverseLikelihood << std::endl;
   os << "-useMinSampleDistance " << estimator->useMinSampleDistance << std::endl;
+  os << "-reusePriorSamples " << estimator->reusePriorSamples << std::endl;
+  os << "-useExactPosterior " << estimator->useExactPosterior << std::endl;
+  os << "-useLaplace " << estimator->useLaplace << std::endl;
   os << "-useBiasCorrection " << estimator->useBiasCorrection << std::endl;
+  os << "-showProgressBar " << estimator->showProgressBar << std::endl;
+  os << "-verbose " << estimator->verbose << std::endl;
   os << "-debugCondLikelihood " << estimator->debugCondLikelihood << std::endl;
-  os << "-useMarginal " << estimator->useMarginal << std::endl;
+  os << "-laplaceMaxEval " << estimator->laplaceMaxEval << std::endl;
+  os << "-laplaceXTolRel " << estimator->laplaceXTolRel << std::endl;
+
+
   return os;
 }
 

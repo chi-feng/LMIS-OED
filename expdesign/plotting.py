@@ -14,13 +14,11 @@ if True:
     # matplotlib.rcParams['text.latex.preamble'] = r'\usepackage{amsmath}\usepackage{amsfonts}\usepackage{amssymb}\usepackage{helvet}'
     # matplotlib.rcParams['text.latex.preamble'] = r'\usepackage{amsmath}\usepackage{amsfonts}\usepackage{amssymb}\usepackage{helvet} \renewcommand{\familydefault}{\sfdefault}\usepackage{sfmath}'
     matplotlib.rc("font", size="10")
-    matplotlib.rcParams["text.latex.preamble"] = [
-        r"\usepackage{amsmath}\usepackage{amsfonts}\usepackage{amssymb}"
-    ]
+    matplotlib.rcParams["text.latex.preamble"] = r"\usepackage{amsmath}\usepackage{amsfonts}\usepackage{amssymb}"
 
 from matplotlib import cm, pyplot as plt
-from matplotlib.mlab import griddata
-from matplotlib import gridspec
+# from matplotlib.mlab import griddata
+# from matplotlib import gridspec
 
 """
 trends = {

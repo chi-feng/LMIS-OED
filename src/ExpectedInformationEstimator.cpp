@@ -4,7 +4,9 @@
 #include <cstdio>
 
 #include <math.h>
-#include <nlopt.h>
+#include <nlopt.hpp>
+
+#include <tqdm.h>
 
 #include "Distribution.h"
 #include "MultivariateNormal.h"
@@ -39,6 +41,9 @@ ExpectedInformationEstimator::ExpectedInformationEstimator(const shared_ptr<Expe
   allocatedMIS            = false;
   reusePriorSamples       = false;
   useExactPosterior       = false;
+  useLaplace              = false;
+  laplaceMaxEval          = -1;
+  laplaceXTolRel          = 1e-4;
   maxComponents           = pow(2, experiment->inputDim);
   minComponents           = 1;
   executionTime           = 0;
@@ -52,7 +57,6 @@ double ExpectedInformationEstimator::GetExecutionTime()
 
 void ExpectedInformationEstimator::WriteToFile(const std::string& prefix, const VectorXd& design)
 {
-  cout << "ExpectedInformationEstimator::WriteToFile" << endl;
   // compute exact marginal and conditional likelihood (if possible)
   if (experiment->hasPosterior) {
     for (int i = 0; i < N; ++i) {
@@ -165,14 +169,11 @@ void ExpectedInformationEstimator::WriteToFile(const std::string& prefix, const 
 
 void ExpectedInformationEstimator::Allocate()
 {
-  cout << "ExpectedInformationEstimator::Allocate" << endl;
-
   X_prior = MatrixXd::Zero(N, experiment->inputDim);
   G_prior = MatrixXd::Zero(N, experiment->outputDim);
   Y_prior = MatrixXd::Zero(N, experiment->outputDim);
 
   priorLogDensities   = VectorXd::Zero(N);
-  priorLogLikelihoods = MatrixXd::Zero(N, N);
 
   q_ML.resize(N);
   q_CL.resize(N);
@@ -204,6 +205,12 @@ void ExpectedInformationEstimator::Allocate()
     mixtureIndices.resize(N);
   }
 
+  if (useLaplace) {
+    laplaceEvals.resize(0);
+    laplacePostMeanErr.resize(0);
+    laplacePostCovErr.resize(0);
+  }
+
   allocated = true;
 }
 
@@ -218,7 +225,6 @@ void ExpectedInformationEstimator::AllocateMIS()
 // Sort the samples of X_prior before evaluating in descending order of prior density
 void ExpectedInformationEstimator::SortPriorSamples()
 {
-  cout << "ExpectedInformationEstimator::SortPriorSamples" << endl;
   vector<tuple<double, int>> pairs;
   for (int i = 0; i < N; ++i) {
     pairs.emplace_back(priorLogDensities(i), i);
@@ -243,9 +249,13 @@ void ExpectedInformationEstimator::EvaluatePriorSamples(const VectorXd& design)
 
 double ExpectedInformationEstimator::Evaluate(const VectorXd& design)
 {
-  cout << "ExpectedInformationEstimator::Evaluate" << endl;
+
+  std::cout << "design" << std::endl << design.transpose() << std::endl;
+
+  Timer total;
+  total.Start();
+
   Timer timer;
-  timer.Start();
 
   if (allocated == false) {
     Allocate();
@@ -262,20 +272,25 @@ double ExpectedInformationEstimator::Evaluate(const VectorXd& design)
     if (useSortHeuristic) {
       SortPriorSamples();
     }
+    timer.Start();
     EvaluatePriorSamples(design);
   }
 
   double EIG = 0;
 
+  timer.Start();
   if (useMIS) {
     EIG = EvaluateMIS(design);
-  } else if (useIS)   {
+    std::cout << "EvaluateMIS() took " << timer.Elapsed() << std::endl;
+  } else if (useIS) {
     EIG = EvaluateIS(design);
+    std::cout << "EvaluateIS() took " << timer.Elapsed() << std::endl;
   } else {
     EIG = EvaluateNoIS(design);
+    std::cout << "EvaluateNoIS() took " << timer.Elapsed() << std::endl;
   }
 
-  executionTime = timer.Elapsed();
+  executionTime = total.Elapsed();
 
   return EIG;
 }
@@ -298,7 +313,6 @@ double ExpectedInformationEstimator::EvaluateBiasCorrectedEIG()
 
 double ExpectedInformationEstimator::EvaluateNoIS(const VectorXd& design)
 {
-  cout << "ExpectedInformationEstimator::EvaluateNoIS" << endl;
   // Outer Monte Carlo
   for (int i = 0; i < N; ++i) {
     // Evaluate log marginal likelihood
@@ -330,22 +344,97 @@ double ExpectedInformationEstimator::EvaluateNoIS(const VectorXd& design)
   }
 }
 
+typedef struct {
+  std::shared_ptr<Experiment> experiment;
+  Eigen::VectorXd             y;
+  Eigen::VectorXd             design;
+  int                         feval;
+} my_func_data;
+
+double LaplaceObjective(const std::vector<double>& x, std::vector<double>& grad, void *data) {
+  my_func_data *d = reinterpret_cast<my_func_data *>(data);
+  auto     input  = STLToEigen(x);
+  ++d->feval;
+  VectorXd output        = d->experiment->Evaluate(input, d->design);
+  double   loglikelihood = d->experiment->LogLikelihoodCached(d->y, input, output, d->design);
+  double   logprior      = d->experiment->PriorLogDensity(input);
+  // std::cout << "input: (" << input.transpose() << ") " << loglikelihood << " + " << logprior << std::endl;
+  return -(loglikelihood + logprior);
+}
+
 double ExpectedInformationEstimator::EvaluateIS(const VectorXd& design)
 {
-  cout << "ExpectedInformationEstimator::EvaluateIS" << endl;
-  // evaluate log likelihood matrix with (i,j) entries log p(y^(i)|X_prior(j),d)
-  for (int i = 0; i < N; ++i) {
-    for (int j = 0; j < N; ++j) {
-      priorLogLikelihoods(i, j) = experiment->LogLikelihoodCached(Y_prior.row(i), X_prior.row(j), G_prior.row(j), design);
+  if (!useExactPosterior && !useLaplace) {
+    // evaluate log likelihood matrix with (i,j) entries log p(y^(i)|X_prior(j),d)
+    priorLogLikelihoods = MatrixXd::Zero(N, N);
+    for (int i = 0; i < N; ++i) {
+      for (int j = 0; j < N; ++j) {
+        priorLogLikelihoods(i, j) = experiment->LogLikelihoodCached(Y_prior.row(i), X_prior.row(j), G_prior.row(j), design);
+      }
+      priorLogLikelihoods.row(i).array() -= LogSumExp(priorLogLikelihoods.row(i)); // normalize
     }
-    priorLogLikelihoods.row(i).array() -= LogSumExp(priorLogLikelihoods.row(i)); // normalize
   }
 
   // outer Monte Carlo index
+  tqdm bar;
+  if (showProgressBar) {
+    bar.disable_colors();
+  }
   for (int i = 0; i < N; ++i) {
+    if (showProgressBar) {
+      bar.progress(i, N);
+    }
     if (useExactPosterior) {
       postMean[i] = experiment->PosteriorMean(Y_prior.row(i), design);
       postCov[i]  = experiment->PosteriorCovariance(Y_prior.row(i), design);
+    } else if (useLaplace) {
+      nlopt::opt   opt(nlopt::LN_COBYLA, experiment->inputDim);
+      my_func_data data = { .experiment = experiment, .y = Y_prior.row(i), .design = design, .feval = 0 };
+      opt.set_min_objective(LaplaceObjective, &data);
+      opt.set_xtol_rel(laplaceXTolRel);
+      opt.set_maxeval(laplaceMaxEval);
+      opt.set_maxtime(1);
+      auto   x = EigenToSTL(X_prior.row(i));
+      double minf;
+      try
+      {
+        nlopt::result result = opt.optimize(x, minf);
+        // std::cout << "found minimum " << // at f(" << STLToEigen(x).transpose() << ") = " << minf <<
+        //              "after " << data.feval << " evaluations" << std::endl;
+      }
+      catch (std::exception& e)
+      {
+        std::cout << "nlopt failed: " << e.what() << std::endl;
+      }
+      laplaceEvals.push_back(data.feval);
+      // define negative log likelihood
+      auto f = [&](const VectorXd& x) {
+                 VectorXd output        = experiment->Evaluate(x, design);
+                 double   loglikelihood = experiment->LogLikelihoodCached(Y_prior.row(i), x, output, design);
+                 double   logprior      = experiment->PriorLogDensity(x);
+                 return -(loglikelihood + logprior);
+               };
+      postMean[i] = STLToEigen(x);
+      auto hess = Hessian(f, STLToEigen(x), finiteDifferenceStencilSize);
+      postCov[i] = hess.inverse();
+
+      if (experiment->hasPosterior) {
+        auto exactMean = experiment->PosteriorMean(Y_prior.row(i), design);
+        auto exactCov  = experiment->PosteriorCovariance(Y_prior.row(i), design);
+        auto exactVal  = f(exactMean);
+        laplacePostMeanErr.push_back((exactMean - postMean[i]).norm() / exactMean.norm());
+        laplacePostCovErr.push_back((exactCov - postCov[i]).norm() / exactCov.norm());
+        if (verbose) {
+          std::cout << "posterior mean" << std::endl;
+          std::cout << exactMean.transpose() << std::endl;
+          std::cout << postMean[i].transpose() << std::endl;
+          std::cout << "posterior cov" << std::endl;
+          std::cout << exactCov << std::endl;
+          std::cout << postCov[i] << std::endl;
+          std::cout << "postMean error = " << (exactMean - postMean[i]).norm() << endl;
+          std::cout << "postCov  error = " << (exactCov - postCov[i]).norm() << endl;
+        }
+      }
     } else {
       VectorXd importanceWeights = priorLogLikelihoods.row(i).array().exp();
       ESS(i) = EffectiveSampleSize(importanceWeights);
@@ -359,7 +448,6 @@ double ExpectedInformationEstimator::EvaluateIS(const VectorXd& design)
     // compute conditional mean and covariance assuming MVN
     if (experiment->nuisanceParameters > 0) {
       tie(condMean[i], condCov[i]) = MultivariateNormal::GetConditional(postMean[i], postCov[i], X_prior.row(i).head(experiment->parametersOfInterest));
-      // condCov[i]               += nugget * MatrixXd::Identity(experiment->nuisanceParameters, experiment->nuisanceParameters);
     }
 
     // construct biasing distributions q_ML and q_CL as MVN or MVT
@@ -368,7 +456,7 @@ double ExpectedInformationEstimator::EvaluateIS(const VectorXd& design)
       if (experiment->nuisanceParameters > 0) {
         q_CL[i] = make_shared<MultivariateNormal>(condMean[i], condCov[i]);
       }
-    } else if (biasingDistributionType == "MVT")   {
+    } else if (biasingDistributionType == "MVT") {
       q_ML[i] = make_shared<MultivariateT>(postMean[i], postCov[i], dof);
       if (experiment->nuisanceParameters > 0) {
         q_CL[i] = make_shared<MultivariateT>(condMean[i], condCov[i], dof);
@@ -397,7 +485,34 @@ double ExpectedInformationEstimator::EvaluateIS(const VectorXd& design)
       }
       logCL(i) = LogSumExp(logf_CL.row(i) + logw_CL.row(i)) - log(M2);
     }
+
+    if (std::isnan(logML(i))) {
+      std::cout << "\nencountered NaN" << endl;
+      std::cout << "postMean[i]"  << std::endl << postMean[i].transpose() << std::endl;
+      std::cout << "postCov[i]"  << std::endl << postCov[i] << std::endl;
+      std::cout << "Y_prior.row(i)" << std::endl << Y_prior.row(i) << std::endl;
+    }
+    if (std::isnan(logCL(i))) {
+      std::cout << "\nencountered NaN in logCL(i)" << endl;
+      std::cout << "postMean[i]" << std::endl << postMean[i].transpose() << std::endl;
+      std::cout << "postCov[i]" << std::endl << postCov[i] << std::endl;
+    }
   }
+
+  if (showProgressBar) {
+    bar.finish();
+  }
+  if (useLaplace) {
+    std::cout << "\nLaplace function evals per outer loop iter" << std::endl;
+    PrintSummary(laplaceEvals);
+    if (experiment->hasPosterior) {
+      std::cout << "\nLaplace posterior mean relative error (L2)" << std::endl;
+      PrintSummary(laplacePostMeanErr);
+      std::cout << "\nLaplace posterior covariance relative error (Frob)" << std::endl;
+      PrintSummary(laplacePostCovErr);
+    }
+  }
+
   if (useBiasCorrection) {
     return EvaluateBiasCorrectedEIG();
   } else {
@@ -407,20 +522,38 @@ double ExpectedInformationEstimator::EvaluateIS(const VectorXd& design)
 
 double ExpectedInformationEstimator::EvaluateMIS(const VectorXd& design)
 {
-  cout << "ExpectedInformationEstimator::EvaluateMIS" << endl;
   // evaluate log likelihood matrix with (i,j) entries log p(y^(i)|X_prior(j),d)
   // all of these will be used when computing the mixtureLogLikelihoods
+  // outer Monte Carlo index
+  priorLogLikelihoods = MatrixXd::Zero(N, N);
+  tqdm bar;
+  if (showProgressBar) {
+    bar.disable_colors();
+  }
   for (int i = 0; i < N; ++i) {
+    if (showProgressBar) {
+      bar.progress(i, N);
+    }
     for (int j = 0; j < N; ++j) {
       priorLogLikelihoods(i, j) = experiment->LogLikelihoodCached(Y_prior.row(i), X_prior.row(j), G_prior.row(j), design);
     }
     priorLogLikelihoods.row(i).array() -= LogSumExp(priorLogLikelihoods.row(i)); // normalize
   }
+  if (showProgressBar) {
+    bar.finish();
+  }
 
   int rescaled = 0;
 
   // outer Monte Carlo index
+  if (showProgressBar) {
+    bar.reset();
+    bar.disable_colors();
+  }
   for (int i = 0; i < N; ++i) {
+    if (showProgressBar) {
+      bar.progress(i, N);
+    }
     // initialize mixture with prior (index -1, just in case we try to access it)
     mixtureIndices[i].resize(1);
     mixtureIndices[i][0] = -1;
@@ -584,7 +717,7 @@ double ExpectedInformationEstimator::EvaluateMIS(const VectorXd& design)
       if (experiment->nuisanceParameters > 0) {
         q_CL[i] = make_shared<MultivariateNormal>(condMean[i], condCov[i]);
       }
-    } else if (biasingDistributionType == "MVT")   {
+    } else if (biasingDistributionType == "MVT") {
       q_ML[i] = make_shared<MultivariateT>(postMean[i], postCov[i], dof);
       if (experiment->nuisanceParameters > 0) {
         q_CL[i] = make_shared<MultivariateT>(condMean[i], condCov[i], dof);
@@ -631,11 +764,14 @@ double ExpectedInformationEstimator::EvaluateMIS(const VectorXd& design)
       }
     }
   }
+  if (showProgressBar) {
+    bar.finish();
+  }
 
   double EIG = useBiasCorrection ? EvaluateBiasCorrectedEIG() : (logCL - logML).array().sum() / N;
 
   if (std::isnan(EIG)) {
-    cout << "encountered NaN" << endl;
+    std::cout << "encountered NaN" << endl;
     WriteToFile("failure", design);
   }
 

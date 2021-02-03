@@ -72,8 +72,8 @@ class MCMC
         }
         // store proposal in-place
         chain.col(i) = (RandomGenerator::GetUniform() > adaptBeta)
-                         ? chain.col(i - 1) + amProposalDist->GetSample()
-                         : chain.col(i - 1) + mhProposalDist->GetSample();
+                       ? chain.col(i - 1) + amProposalDist->GetSample()
+                       : chain.col(i - 1) + mhProposalDist->GetSample();
         logDensities(i) = LogDensityFuncHandle(chain.col(i));
         // MH accept/reject
         if (log(RandomGenerator::GetUniform()) < logDensities(i) - logDensities(i - 1)) {

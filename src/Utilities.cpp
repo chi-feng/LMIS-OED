@@ -1,7 +1,9 @@
 #include "Utilities.h"
 
+#include <vector>
 #include <iostream>
 #include <fstream>
+#include <numeric>
 
 using namespace std;
 using namespace Eigen;
@@ -38,6 +40,33 @@ double WeightedVariance(const Eigen::VectorXd& logWeights, const Eigen::VectorXd
   double   EX                   = exp(LogSumExp(normalizedLogWeights + logSamples));
   double   EX2                  = exp(LogSumExp(normalizedLogWeights + 2 * logSamples));
   return EX2 - EX * EX;
+}
+
+Eigen::MatrixXd Hessian(const std::function<double(const Eigen::VectorXd&)>& f, const Eigen::VectorXd& x, const double step)
+{
+  const int d = x.size();
+
+  // each row of E is unit basis vector
+  auto E      = MatrixXd::Identity(d, d);
+  VectorXd  h = VectorXd::Constant(d, step);
+  auto f_x    = f(x);
+
+  VectorXd  f_e = VectorXd::Zero(d);
+
+  for (int i = 0; i < d; ++i) {
+    f_e(i) = f(x + (h.coeff(i) * E.col(i)));
+  }
+
+  // (n^2 + 3n) / 2
+  MatrixXd H = MatrixXd::Zero(d, d);
+  for (int i = 0; i < d; ++i) {
+    for (int j = 0; j <= i; ++j) {
+      H(i, j) = (f(x + (h.coeff(i) * E.col(i)) + (h.coeff(i) * E.col(j))) - f_e.coeff(i) - f_e.coeff(j) + f_x) / (h.coeff(i) * h.coeff(i));
+      H(j, i) = H.coeff(i, j); // TODO: symmetrize using selfadjointview
+    }
+  }
+
+  return H;
 }
 
 /// Compute the log density of a 1D normal distribution
@@ -168,7 +197,7 @@ void ProgressBar(const int completed, const int total)
   for (int i = 0; i < barWidth; ++i) {
     if (i < pos) {
       cout << "=";
-    } else if (i == pos)   {
+    } else if (i == pos) {
       cout << ">";
     } else {
       cout << " ";
@@ -176,5 +205,19 @@ void ProgressBar(const int completed, const int total)
   }
   cout << "] " << int(progress * 100.0) << " %%\r";
   cout.flush();
+}
+
+void PrintSummary(const std::vector<double>& x) {
+  vector<double> v = x;
+  std::sort(v.begin(), v.end());
+  int N = v.size();
+  std::cout << "  mean:   " << std::accumulate(v.begin(), v.end(), 0.0) / v.size() << std::endl
+            << "  min:    " << v[0] << std::endl
+    // << "  1%:     "    << v[floor(0.01 * N)] << std::endl
+            << "  5%:     "    << v[floor(0.05 * N)] << std::endl
+            << "  50%:    " << v[N / 2] << std::endl
+            << "  95%:    "    << v[floor(0.95 * N)] << std::endl
+    // << "  99%:    "    << v[floor(0.99 * N)] << std::endl
+            << "  max:    " << v[N - 1] << std::endl;
 }
 }
