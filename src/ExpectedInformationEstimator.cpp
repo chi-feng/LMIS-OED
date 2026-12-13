@@ -571,10 +571,12 @@ double ExpectedInformationEstimator::EvaluateMIS(const VectorXd& design)
         }
         sort(pairs.rbegin(), pairs.rend());
 
-        // only include q_ML where reverse likelihood > prior density
+        // only include q_ML where reverse likelihood > prior density, both evaluated at the
+        // current sample X_prior.row(i): the paper's pruning criterion q^(m)(x_i) > p(x_i).
+        // priorLogDensities stays aligned with the rows of X_prior after SortPriorSamples()
         for (int m = 0; m < min(i, maxComponents - 1); ++m) {
           int index = get<1>(pairs[m]);
-          if (get<0>(pairs[m]) > priorLogDensities(index)) {
+          if (get<0>(pairs[m]) > priorLogDensities(i)) {
             mixtureIndices[i].push_back(index);
           }
         }
