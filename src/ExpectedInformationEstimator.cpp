@@ -537,7 +537,9 @@ double ExpectedInformationEstimator::EvaluateMIS(const VectorXd& design)
     for (int j = 0; j < N; ++j) {
       priorLogLikelihoods(i, j) = experiment->LogLikelihoodCached(Y_prior.row(i), X_prior.row(j), G_prior.row(j), design);
     }
-    priorLogLikelihoods.row(i).array() -= LogSumExp(priorLogLikelihoods.row(i)); // normalize
+    // not normalized: these rows enter the same self-normalized weight vector as the raw
+    // log likelihoods of the reused samples below, so all L mixture samples must carry the
+    // same factor p(y^(i)|x) (one weight formula for all samples, as in the paper)
   }
   if (showProgressBar) {
     bar.finish();
@@ -669,6 +671,7 @@ double ExpectedInformationEstimator::EvaluateMIS(const VectorXd& design)
     VectorXd mixtureLogLikelihoods(L);
 
     // the first N elements have been previously computed in the NxN priorLogLikelihoods matrix
+    // (raw log likelihoods, like the remaining elements)
     mixtureLogLikelihoods.head(N) = priorLogLikelihoods.row(i).transpose();
 
     // the remaning mixtureSize-1 segments of length M1 have not been evaluated - no cache
