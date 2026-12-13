@@ -1,7 +1,7 @@
 [submodule "extern/eigen"]
 	path = extern/eigen
-	url = http://gitlab.com/libeigen/eigen.git
+	url = https://gitlab.com/libeigen/eigen.git
 	branch = master
 [submodule "extern/nlopt"]
 	path = extern/nlopt
-	url = git://github.com/stevengj/nlopt
+	url = https://github.com/stevengj/nlopt.git

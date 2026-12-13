@@ -151,12 +151,12 @@ void ExpectedInformationEstimator::WriteToFile(const std::string& prefix, const 
   if (verbose) {
     ofstream file;
     file.open(prefix + "X_ML", ios::out | ios::binary);
-    int rows = N * M2;
+    int rows = N * M1;
     int cols = experiment->inputDim;
     file.write(reinterpret_cast<char *>(&rows), sizeof(rows));
     file.write(reinterpret_cast<char *>(&cols), sizeof(cols));
     for (int ii = 0; ii < N; ++ii) {
-      for (int i = 0; i < M2; ++i) {
+      for (int i = 0; i < M1; ++i) {
         for (int j = 0; j < experiment->inputDim; ++j) {
           double entry = X_ML[ii](i, j);
           file.write(reinterpret_cast<char *>(&entry), sizeof(double));
@@ -185,8 +185,8 @@ void ExpectedInformationEstimator::Allocate()
 
   X_ML.resize(N, MatrixXd::Zero(M1, experiment->inputDim));
   G_ML.resize(N, MatrixXd::Zero(M1, experiment->outputDim));
-  X_CL.resize(N, MatrixXd::Zero(M1, experiment->inputDim));
-  G_CL.resize(N, MatrixXd::Zero(M1, experiment->outputDim));
+  X_CL.resize(N, MatrixXd::Zero(M2, experiment->inputDim));
+  G_CL.resize(N, MatrixXd::Zero(M2, experiment->outputDim));
 
   logf_ML    = MatrixXd::Zero(N, M1);
   logw_ML    = MatrixXd::Zero(N, M1);
@@ -257,6 +257,9 @@ double ExpectedInformationEstimator::Evaluate(const VectorXd& design)
 
   Timer timer;
 
+  // the first evaluation has no prior samples to reuse yet
+  bool drawPriorSamples = (reusePriorSamples == false || allocated == false);
+
   if (allocated == false) {
     Allocate();
     if (useMIS) {
@@ -264,7 +267,7 @@ double ExpectedInformationEstimator::Evaluate(const VectorXd& design)
     }
   }
 
-  if (reusePriorSamples == false) {
+  if (drawPriorSamples) {
     for (int i = 0; i < N; ++i) {
       X_prior.row(i)       = experiment->GetPriorSample();
       priorLogDensities(i) = experiment->PriorLogDensity(X_prior.row(i));
@@ -272,9 +275,11 @@ double ExpectedInformationEstimator::Evaluate(const VectorXd& design)
     if (useSortHeuristic) {
       SortPriorSamples();
     }
-    timer.Start();
-    EvaluatePriorSamples(design);
   }
+
+  // the model outputs and the data depend on the design: generate them in every evaluation
+  timer.Start();
+  EvaluatePriorSamples(design);
 
   double EIG = 0;
 
@@ -522,6 +527,10 @@ double ExpectedInformationEstimator::EvaluateIS(const VectorXd& design)
 
 double ExpectedInformationEstimator::EvaluateMIS(const VectorXd& design)
 {
+  // the cached densities belong to the biasing distributions and samples of one evaluation
+  ML_cache.clear();
+  ML_priorCache.clear();
+
   // evaluate log likelihood matrix with (i,j) entries log p(y^(i)|X_prior(j),d)
   // all of these will be used when computing the mixtureLogLikelihoods
   // outer Monte Carlo index
@@ -537,7 +546,9 @@ double ExpectedInformationEstimator::EvaluateMIS(const VectorXd& design)
     for (int j = 0; j < N; ++j) {
       priorLogLikelihoods(i, j) = experiment->LogLikelihoodCached(Y_prior.row(i), X_prior.row(j), G_prior.row(j), design);
     }
-    priorLogLikelihoods.row(i).array() -= LogSumExp(priorLogLikelihoods.row(i)); // normalize
+    // not normalized: these rows enter the same self-normalized weight vector as the raw
+    // log likelihoods of the reused samples below, so all L mixture samples must carry the
+    // same factor p(y^(i)|x) (one weight formula for all samples, as in the paper)
   }
   if (showProgressBar) {
     bar.finish();
@@ -571,10 +582,12 @@ double ExpectedInformationEstimator::EvaluateMIS(const VectorXd& design)
         }
         sort(pairs.rbegin(), pairs.rend());
 
-        // only include q_ML where reverse likelihood > prior density
+        // only include q_ML where reverse likelihood > prior density, both evaluated at the
+        // current sample X_prior.row(i): the paper's pruning criterion q^(m)(x_i) > p(x_i).
+        // priorLogDensities stays aligned with the rows of X_prior after SortPriorSamples()
         for (int m = 0; m < min(i, maxComponents - 1); ++m) {
           int index = get<1>(pairs[m]);
-          if (get<0>(pairs[m]) > priorLogDensities(index)) {
+          if (get<0>(pairs[m]) > priorLogDensities(i)) {
             mixtureIndices[i].push_back(index);
           }
         }
@@ -667,6 +680,7 @@ double ExpectedInformationEstimator::EvaluateMIS(const VectorXd& design)
     VectorXd mixtureLogLikelihoods(L);
 
     // the first N elements have been previously computed in the NxN priorLogLikelihoods matrix
+    // (raw log likelihoods, like the remaining elements)
     mixtureLogLikelihoods.head(N) = priorLogLikelihoods.row(i).transpose();
 
     // the remaning mixtureSize-1 segments of length M1 have not been evaluated - no cache
