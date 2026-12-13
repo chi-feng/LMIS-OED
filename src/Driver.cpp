@@ -40,11 +40,12 @@ int main(int argc, char **argv)
     return 1;
   }
 
+  // Initialize() seeds the engine from std::random_device; an explicit -seed must come after it
   long seed = GetOption<long>(argc, argv, "-seed", 0L);
+  RandomGenerator::Initialize();
   if (seed > 0L) {
     RandomGenerator::SetSeed(seed);
   }
-  RandomGenerator::Initialize();
 
   // do MCMC
   string   mcmcfile = GetOption<string>(argc, argv, "-mcmcfile", "none");
