@@ -151,12 +151,12 @@ void ExpectedInformationEstimator::WriteToFile(const std::string& prefix, const 
   if (verbose) {
     ofstream file;
     file.open(prefix + "X_ML", ios::out | ios::binary);
-    int rows = N * M2;
+    int rows = N * M1;
     int cols = experiment->inputDim;
     file.write(reinterpret_cast<char *>(&rows), sizeof(rows));
     file.write(reinterpret_cast<char *>(&cols), sizeof(cols));
     for (int ii = 0; ii < N; ++ii) {
-      for (int i = 0; i < M2; ++i) {
+      for (int i = 0; i < M1; ++i) {
         for (int j = 0; j < experiment->inputDim; ++j) {
           double entry = X_ML[ii](i, j);
           file.write(reinterpret_cast<char *>(&entry), sizeof(double));
@@ -185,8 +185,8 @@ void ExpectedInformationEstimator::Allocate()
 
   X_ML.resize(N, MatrixXd::Zero(M1, experiment->inputDim));
   G_ML.resize(N, MatrixXd::Zero(M1, experiment->outputDim));
-  X_CL.resize(N, MatrixXd::Zero(M1, experiment->inputDim));
-  G_CL.resize(N, MatrixXd::Zero(M1, experiment->outputDim));
+  X_CL.resize(N, MatrixXd::Zero(M2, experiment->inputDim));
+  G_CL.resize(N, MatrixXd::Zero(M2, experiment->outputDim));
 
   logf_ML    = MatrixXd::Zero(N, M1);
   logw_ML    = MatrixXd::Zero(N, M1);
@@ -257,6 +257,9 @@ double ExpectedInformationEstimator::Evaluate(const VectorXd& design)
 
   Timer timer;
 
+  // the first evaluation has no prior samples to reuse yet
+  bool drawPriorSamples = (reusePriorSamples == false || allocated == false);
+
   if (allocated == false) {
     Allocate();
     if (useMIS) {
@@ -264,7 +267,7 @@ double ExpectedInformationEstimator::Evaluate(const VectorXd& design)
     }
   }
 
-  if (reusePriorSamples == false) {
+  if (drawPriorSamples) {
     for (int i = 0; i < N; ++i) {
       X_prior.row(i)       = experiment->GetPriorSample();
       priorLogDensities(i) = experiment->PriorLogDensity(X_prior.row(i));
@@ -272,9 +275,11 @@ double ExpectedInformationEstimator::Evaluate(const VectorXd& design)
     if (useSortHeuristic) {
       SortPriorSamples();
     }
-    timer.Start();
-    EvaluatePriorSamples(design);
   }
+
+  // the model outputs and the data depend on the design: generate them in every evaluation
+  timer.Start();
+  EvaluatePriorSamples(design);
 
   double EIG = 0;
 
@@ -522,6 +527,10 @@ double ExpectedInformationEstimator::EvaluateIS(const VectorXd& design)
 
 double ExpectedInformationEstimator::EvaluateMIS(const VectorXd& design)
 {
+  // the cached densities belong to the biasing distributions and samples of one evaluation
+  ML_cache.clear();
+  ML_priorCache.clear();
+
   // evaluate log likelihood matrix with (i,j) entries log p(y^(i)|X_prior(j),d)
   // all of these will be used when computing the mixtureLogLikelihoods
   // outer Monte Carlo index

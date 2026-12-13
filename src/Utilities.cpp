@@ -23,7 +23,7 @@ VectorXd WeightedSampleMean(const MatrixXd& mat, const VectorXd& w)
   if (w.rows() > 1) {
     return w.transpose() * mat;
   } else {
-    return w * mat;
+    return mat.transpose() * w;
   }
 }
 
